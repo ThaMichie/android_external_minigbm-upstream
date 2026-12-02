@@ -348,6 +348,7 @@ int gbm_mesa_bo_create(struct bo *bo, uint32_t width, uint32_t height, uint32_t 
 	bool scanout_strong = false;
 	bool bo_layout_ready = false;
 	uint32_t size_align = 1;
+	uint32_t stride_align = 1;
 	int err = 0;
 
 	auto drv = gbm_mesa_get_or_init_driver(bo->drv, false);
@@ -379,9 +380,21 @@ int gbm_mesa_bo_create(struct bo *bo, uint32_t width, uint32_t height, uint32_t 
 		size_align = 4096;
 	}
 
+	/*
+	 * Hardware decoders that write through NVIDIA's VIC (Tegra) need pitch-linear
+	 * surfaces with a 256-byte pitch, shared by the luma and chroma planes, and
+	 * 256-byte aligned plane offsets (VIC's pitch alignment, as in L4T's
+	 * NvBufSurface and FFmpeg's envideo hwcontext). An even height keeps the
+	 * chroma plane offset aligned. YV12 keeps its own stride rule.
+	 */
+	if ((use_flags & BO_USE_HW_VIDEO_DECODER) && format != DRM_FORMAT_YVU420_ANDROID) {
+		stride_align = 256;
+		alloc_args.height = ALIGN(alloc_args.height, 2);
+	}
+
 	if (alloc_args.drm_format == 0) {
 		/* Always use linear for spoofed format allocations. */
-		drv_bo_from_format(bo, alloc_args.width, 1, alloc_args.height, format);
+		drv_bo_from_format(bo, alloc_args.width, stride_align, alloc_args.height, format);
 		bo_layout_ready = true;
 		bo->meta.total_size = ALIGN(bo->meta.total_size, size_align);
 		alloc_args.drm_format = DRM_FORMAT_R8;
