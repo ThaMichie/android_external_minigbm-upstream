@@ -90,7 +90,8 @@ static const uint32_t scanout_render_formats[] = { DRM_FORMAT_ARGB8888, DRM_FORM
 						   DRM_FORMAT_RGB565 };
 
 static const uint32_t texture_only_formats[] = { DRM_FORMAT_NV12, DRM_FORMAT_NV21,
-						 DRM_FORMAT_YVU420, DRM_FORMAT_YVU420_ANDROID };
+						 DRM_FORMAT_P010, DRM_FORMAT_YVU420,
+						 DRM_FORMAT_YVU420_ANDROID };
 
 static struct format_metadata linear_metadata = { 1, 0, DRM_FORMAT_MOD_LINEAR };
 
@@ -111,6 +112,14 @@ int gbm_mesa_driver_init(struct driver *drv)
 			       BO_USE_HW_VIDEO_ENCODER | BO_USE_HW_VIDEO_DECODER |
 				   BO_USE_CAMERA_READ | BO_USE_CAMERA_WRITE);
 	drv_modify_combination(drv, DRM_FORMAT_NV21, &linear_metadata, BO_USE_HW_VIDEO_ENCODER);
+
+	/*
+	 * 10-bit video (HEVC Main10, VP9 profile 2): Codec2 decoders that advertise
+	 * those profiles output HAL_PIXEL_FORMAT_YCBCR_P010. GBM has no P010, so it is
+	 * allocated like NV12: a linear buffer laid out by drv_bo_from_format().
+	 */
+	drv_modify_combination(drv, DRM_FORMAT_P010, &linear_metadata,
+			       BO_USE_HW_VIDEO_ENCODER | BO_USE_HW_VIDEO_DECODER);
 
 	/*
 	 * R8 format is used for Android's HAL_PIXEL_FORMAT_BLOB and is used for JPEG snapshots
