@@ -48,5 +48,7 @@ int gbm_mesa_bo_destroy(struct bo *bo);
 uint32_t gbm_mesa_bo_get_map_stride(struct bo *bo);
 void *gbm_mesa_bo_map(struct bo *bo, struct vma *vma, uint32_t map_flags);
 int gbm_mesa_bo_unmap(struct bo *bo, struct vma *vma);
+int gbm_mesa_bo_invalidate(struct bo *bo, struct mapping *mapping);
+int gbm_mesa_bo_flush(struct bo *bo, struct mapping *mapping);
 
 int gbm_mesa_bo_get_plane_fd(struct bo *bo, size_t plane);

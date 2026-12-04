@@ -43,6 +43,7 @@ extern "C" {
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -509,6 +510,35 @@ int gbm_mesa_bo_get_plane_fd(struct bo *bo, size_t plane)
 	return dup(((GbmMesaBoPriv *)bo->priv)->fds[plane].Get());
 }
 
+/* vma->priv of a buffer mapped through its dma-buf rather than gbm_bo_map() */
+static char gbm_mesa_direct_map;
+
+static int gbm_mesa_bo_sync(struct bo *bo, struct mapping *mapping, bool start)
+{
+	if (mapping->vma->priv != &gbm_mesa_direct_map)
+		return 0;
+
+	struct dma_buf_sync args = {};
+	args.flags = start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END;
+	if (mapping->vma->map_flags & BO_MAP_READ)
+		args.flags |= DMA_BUF_SYNC_READ;
+	if (mapping->vma->map_flags & BO_MAP_WRITE)
+		args.flags |= DMA_BUF_SYNC_WRITE;
+
+	auto priv = (GbmMesaBoPriv *)bo->priv;
+	return ioctl(priv->fds[0].Get(), DMA_BUF_IOCTL_SYNC, &args) ? -errno : 0;
+}
+
+int gbm_mesa_bo_invalidate(struct bo *bo, struct mapping *mapping)
+{
+	return gbm_mesa_bo_sync(bo, mapping, true);
+}
+
+int gbm_mesa_bo_flush(struct bo *bo, struct mapping *mapping)
+{
+	return gbm_mesa_bo_sync(bo, mapping, false);
+}
+
 void *gbm_mesa_bo_map(struct bo *bo, struct vma *vma, uint32_t map_flags)
 {
 	auto drv = gbm_mesa_get_or_init_driver(bo->drv, true);
@@ -520,6 +550,27 @@ void *gbm_mesa_bo_map(struct bo *bo, struct vma *vma, uint32_t map_flags)
 	assert(priv->gbm_bo != nullptr);
 
 	void *buf = MAP_FAILED;
+
+	/*
+	 * Linear buffers are mapped through their own dma-buf, as minigbm's other
+	 * backends do, not through gbm_bo_map(). Mesa's transfer map works on a
+	 * copy (a staging buffer it writes back with the GPU at unmap), which is
+	 * slow for CPU-written video frames and gives no ordering between
+	 * processes: a reader in another process could map the buffer before the
+	 * writer's copy-back landed. bo_invalidate and bo_flush bracket the CPU
+	 * access with DMA_BUF_IOCTL_SYNC, which also waits for pending GPU and
+	 * decoder writes.
+	 */
+	if (bo->meta.format_modifier == DRM_FORMAT_MOD_LINEAR) {
+		buf = mmap(nullptr, vma->length, drv_get_prot(map_flags), MAP_SHARED,
+			   priv->fds[0].Get(), 0);
+		if (buf != MAP_FAILED) {
+			vma->priv = &gbm_mesa_direct_map;
+			return buf;
+		}
+		drv_loge("gbm_mesa: dma-buf mmap failed (%s), using gbm_bo_map\n",
+			 strerror(errno));
+	}
 
 	uint32_t s_format = bo->meta.format;
 	int s_width = bo->meta.width;
@@ -538,6 +589,11 @@ int gbm_mesa_bo_unmap(struct bo *bo, struct vma *vma)
 {
 	auto drv = gbm_mesa_get_or_init_driver(bo->drv, true);
 	auto wr = drv->wrapper;
+
+	if (vma->priv == &gbm_mesa_direct_map) {
+		vma->priv = nullptr;
+		return munmap(vma->addr, vma->length);
+	}
 
 	auto priv = (GbmMesaBoPriv *)bo->priv;
 	assert(priv->gbm_bo != nullptr);
