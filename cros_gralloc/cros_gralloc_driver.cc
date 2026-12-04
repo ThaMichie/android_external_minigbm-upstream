@@ -219,6 +219,15 @@ bool cros_gralloc_driver::get_resolved_format_and_use_flags(
 		resolved_use_flags |= BO_USE_LINEAR;
 		combo = drv_get_combination(drv_.get(), resolved_format, resolved_use_flags);
 	}
+	if (!combo && (descriptor->droid_usage & GRALLOC_USAGE_HW_COMPOSER) &&
+	    (resolved_use_flags & BO_USE_SCANOUT)) {
+		// The composer can defer to GPU composition (cros_gralloc_convert_usage()
+		// maps HW_COMPOSER to SCANOUT | TEXTURE for that reason), so a format the
+		// display can't scan out, such as NV12 camera preview on the dumb backends,
+		// is allocated for texturing only.
+		resolved_use_flags &= ~BO_USE_SCANOUT;
+		combo = drv_get_combination(drv_.get(), resolved_format, resolved_use_flags);
+	}
 	if (!combo)
 		return false;
 
