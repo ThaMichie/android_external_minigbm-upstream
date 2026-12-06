@@ -178,7 +178,9 @@ static int dumb_bo_create_with_modifiers(struct bo *bo, uint32_t width, uint32_t
 {
 	for (uint32_t i = 0; i < count; i++) {
 		if (modifiers[i] == DRM_FORMAT_MOD_LINEAR) {
-			return drv_dumb_bo_create(bo, width, height, format, 0);
+			/* GBM allocates these for the GPU: keep the tile alignment. */
+			return drv_dumb_bo_create(bo, width, height, format,
+						  BO_USE_RENDERING | BO_USE_TEXTURE);
 		}
 	}
 

@@ -394,9 +394,18 @@ int drv_dumb_bo_create_ex(struct bo *bo, uint32_t width, uint32_t height, uint32
 		    DIV_ROUND_UP(aligned_width * layout_from_format(format)->bytes_per_pixel[0], 4);
 		create_dumb.bpp = 32;
 	} else {
-		/* Align for llvmpipe 64-byte tile size for dumb_driver */
-		aligned_width = ALIGN(aligned_width, MESA_LLVMPIPE_TILE_SIZE);
-		aligned_height = ALIGN(aligned_height, MESA_LLVMPIPE_TILE_SIZE);
+		/*
+		 * Align to llvmpipe's 64-pixel tiles for dumb_driver, but only
+		 * buffers a GPU may use as an image: a buffer with only CPU,
+		 * camera or codec use is never tiled, and padding a 1-row
+		 * HAL_PIXEL_FORMAT_BLOB (a JPEG buffer of up to tens of MB)
+		 * to 64 rows would cost 64 times its size.
+		 */
+		if (use_flags & (BO_USE_RENDERING | BO_USE_TEXTURE | BO_USE_FRONT_RENDERING |
+				 BO_USE_SCANOUT)) {
+			aligned_width = ALIGN(aligned_width, MESA_LLVMPIPE_TILE_SIZE);
+			aligned_height = ALIGN(aligned_height, MESA_LLVMPIPE_TILE_SIZE);
+		}
 		create_dumb.bpp = layout_from_format(format)->bytes_per_pixel[0] * 8;
 	}
 	create_dumb.width = aligned_width;
