@@ -510,6 +510,26 @@ int gbm_mesa_bo_import(struct bo *bo, struct drv_import_fd_data *data)
 	return 0;
 }
 
+/*
+ * drv_bo_destroy() calls bo_destroy only for the last bo of a buffer in this process: it
+ * counts the bos of a buffer by inode, for backends whose bos share GEM handles. Every
+ * gbm_mesa bo owns its own dup of the plane fds, so a buffer imported twice into one
+ * process kept the dup of the bo freed first open forever, along with the buffer memory.
+ * Free the per-bo state with each bo here, unless the bo holds a gbm_bo: a CPU mapping
+ * made through it may be shared with the other bos of the buffer and unmapped later.
+ * Such a bo still leaks its state when it is not the last one (bo_destroy only runs for
+ * the last); fixing that needs the vma to own a reference to its gbm_bo.
+ */
+int gbm_mesa_bo_release(struct bo *bo)
+{
+	auto priv = (GbmMesaBoPriv *)bo->priv;
+	if (priv && !priv->gbm_bo) {
+		delete priv;
+		bo->priv = nullptr;
+	}
+	return 0;
+}
+
 int gbm_mesa_bo_destroy(struct bo *bo)
 {
 	if (bo->priv) {
@@ -610,7 +630,10 @@ int gbm_mesa_bo_unmap(struct bo *bo, struct vma *vma)
 	}
 
 	auto priv = (GbmMesaBoPriv *)bo->priv;
-	assert(priv->gbm_bo != nullptr);
+	if (!priv || !priv->gbm_bo) {
+		drv_loge("%s: no gbm_bo to unmap a gbm mapping with\n", __func__);
+		return -EINVAL;
+	}
 	assert(vma->priv != nullptr);
 	wr->unmap(priv->gbm_bo, vma->priv);
 	vma->priv = nullptr;
