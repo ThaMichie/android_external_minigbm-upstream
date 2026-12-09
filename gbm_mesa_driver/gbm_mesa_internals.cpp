@@ -452,8 +452,18 @@ int gbm_mesa_bo_create(struct bo *bo, uint32_t width, uint32_t height, uint32_t 
 
 	auto priv = new GbmMesaBoPriv();
 	bo->inode = drv_get_inode(alloc_args.out_fd);
-	for (size_t plane = 0; plane < bo->meta.num_planes; plane++) {
-		priv->fds[plane] = UniqueFd(alloc_args.out_fd);
+	/* Every plane owns its own fd, as on import: all planes share one
+	 * buffer, and one fd wrapped num_planes times would be closed
+	 * num_planes times. */
+	priv->fds[0] = UniqueFd(alloc_args.out_fd);
+	for (size_t plane = 1; plane < bo->meta.num_planes; plane++) {
+		priv->fds[plane] = UniqueFd(dup(alloc_args.out_fd));
+		if (!priv->fds[plane]) {
+			int err_dup = -errno;
+			drv_loge("Failed to dup the buffer fd for plane %zu", plane);
+			delete priv;
+			return err_dup;
+		}
 	}
 
 	priv->map_stride = alloc_args.out_map_stride;
