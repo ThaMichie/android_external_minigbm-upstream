@@ -124,11 +124,12 @@ int gbm_mesa_driver_init(struct driver *drv)
 
 	/*
 	 * R8 format is used for Android's HAL_PIXEL_FORMAT_BLOB and is used for JPEG snapshots
-	 * from camera and input/output from hardware decoder/encoder.
+	 * from camera, input/output from hardware decoder/encoder and GPU data
+	 * buffers (Vulkan memory exported as AHardwareBuffer).
 	 */
 	drv_modify_combination(drv, DRM_FORMAT_R8, &linear_metadata,
 			       BO_USE_CAMERA_READ | BO_USE_CAMERA_WRITE | BO_USE_HW_VIDEO_DECODER |
-				   BO_USE_HW_VIDEO_ENCODER);
+				   BO_USE_HW_VIDEO_ENCODER | BO_USE_GPU_DATA_BUFFER);
 
 	/*
 	 * Android also frequently requests YV12 formats for some camera implementations
@@ -419,7 +420,10 @@ int gbm_mesa_bo_create(struct bo *bo, uint32_t width, uint32_t height, uint32_t 
 	if (alloc_args.drm_format == DRM_FORMAT_R8 && alloc_args.height == 1) {
 		/* Some mesa drivers may not support 1D allocations.
 		 * Use 2D texture with 4096 width instead.
+		 * A one-row R8 buffer (BLOB) is a byte array: keep it linear also when
+		 * no CPU usage asks for it, e.g. GPU data buffers.
 		 */
+		alloc_args.force_linear = true;
 		alloc_args.needs_map_stride = false;
 		alloc_args.height = DIV_ROUND_UP(alloc_args.width, 4096);
 		alloc_args.width = 4096;
