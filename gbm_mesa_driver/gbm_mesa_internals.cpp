@@ -29,6 +29,7 @@ extern "C" {
 #include "util.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <assert.h>
 #include <cutils/properties.h>
 #include <dlfcn.h>
@@ -349,6 +350,20 @@ struct GbmMesaBoPriv {
 	uint32_t map_stride = 0;
 	UniqueFd fds[DRV_MAX_PLANES];
 	struct gbm_bo *gbm_bo = nullptr;
+	/* The bo holds one reference; each mapping made through gbm_bo holds another. */
+	std::atomic<int> refs{ 1 };
+};
+
+static void gbm_mesa_bo_priv_unref(GbmMesaBoPriv *priv)
+{
+	if (priv && priv->refs.fetch_sub(1) == 1)
+		delete priv;
+}
+
+/* vma->priv of a buffer mapped through gbm_bo_map(): keeps the gbm_bo it was mapped with */
+struct GbmMesaMapping {
+	GbmMesaBoPriv *owner;
+	void *map_data;
 };
 
 int gbm_mesa_bo_create(struct bo *bo, uint32_t width, uint32_t height, uint32_t format,
@@ -513,29 +528,22 @@ int gbm_mesa_bo_import(struct bo *bo, struct drv_import_fd_data *data)
 /*
  * drv_bo_destroy() calls bo_destroy only for the last bo of a buffer in this process: it
  * counts the bos of a buffer by inode, for backends whose bos share GEM handles. Every
- * gbm_mesa bo owns its own dup of the plane fds, so a buffer imported twice into one
- * process kept the dup of the bo freed first open forever, along with the buffer memory.
- * Free the per-bo state with each bo here, unless the bo holds a gbm_bo: a CPU mapping
- * made through it may be shared with the other bos of the buffer and unmapped later.
- * Such a bo still leaks its state when it is not the last one (bo_destroy only runs for
- * the last); fixing that needs the vma to own a reference to its gbm_bo.
+ * gbm_mesa bo owns its own dup of the plane fds, so the per-bo state is dropped with each
+ * bo here. A CPU mapping made through gbm_bo_map() can outlive the bo it was made with
+ * (the mapping is shared by all bos of the buffer and unmapped with the last one), so it
+ * holds its own reference to that bo's state and gbm_bo, dropped at unmap.
  */
 int gbm_mesa_bo_release(struct bo *bo)
 {
-	auto priv = (GbmMesaBoPriv *)bo->priv;
-	if (priv && !priv->gbm_bo) {
-		delete priv;
-		bo->priv = nullptr;
-	}
+	gbm_mesa_bo_priv_unref((GbmMesaBoPriv *)bo->priv);
+	bo->priv = nullptr;
 	return 0;
 }
 
 int gbm_mesa_bo_destroy(struct bo *bo)
 {
-	if (bo->priv) {
-		delete (GbmMesaBoPriv *)(bo->priv);
-		bo->priv = nullptr;
-	}
+	gbm_mesa_bo_priv_unref((GbmMesaBoPriv *)bo->priv);
+	bo->priv = nullptr;
 	return 0;
 }
 
@@ -614,8 +622,14 @@ void *gbm_mesa_bo_map(struct bo *bo, struct vma *vma, uint32_t map_flags)
 		s_height = 1;
 	}
 
-	wr->map(priv->gbm_bo, s_width, s_height, &buf, &vma->priv);
+	void *map_data = nullptr;
+	wr->map(priv->gbm_bo, s_width, s_height, &buf, &map_data);
+	/* gbm_bo_map() returns NULL on failure */
+	if (buf == MAP_FAILED || buf == nullptr)
+		return buf;
 
+	priv->refs.fetch_add(1);
+	vma->priv = new GbmMesaMapping{ priv, map_data };
 	return buf;
 }
 
@@ -629,13 +643,14 @@ int gbm_mesa_bo_unmap(struct bo *bo, struct vma *vma)
 		return munmap(vma->addr, vma->length);
 	}
 
-	auto priv = (GbmMesaBoPriv *)bo->priv;
-	if (!priv || !priv->gbm_bo) {
+	auto mapping = (GbmMesaMapping *)vma->priv;
+	if (!mapping || !mapping->owner->gbm_bo) {
 		drv_loge("%s: no gbm_bo to unmap a gbm mapping with\n", __func__);
 		return -EINVAL;
 	}
-	assert(vma->priv != nullptr);
-	wr->unmap(priv->gbm_bo, vma->priv);
+	wr->unmap(mapping->owner->gbm_bo, mapping->map_data);
+	gbm_mesa_bo_priv_unref(mapping->owner);
+	delete mapping;
 	vma->priv = nullptr;
 	return 0;
 }
