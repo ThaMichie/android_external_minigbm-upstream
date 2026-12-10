@@ -412,8 +412,19 @@ int gbm_mesa_bo_create(struct bo *bo, uint32_t width, uint32_t height, uint32_t 
 	 * 256-byte aligned plane offsets (VIC's pitch alignment, as in L4T's
 	 * NvBufSurface and FFmpeg's envideo hwcontext). An even height keeps the
 	 * chroma plane offset aligned. YV12 keeps its own stride rule.
+	 *
+	 * Camera output buffers get the same layout: a camera HAL may fill them by
+	 * rendering into each plane with the GPU, and Android does not add a render
+	 * target usage for that. nouveau's linear colour targets need a pitch aligned
+	 * to 128 bytes; with only the 32-pixel width alignment above, a 1632-wide
+	 * NV12 preview got a 1632-byte pitch and every draw into it was refused.
+	 * Camera BLOB (JPEG) buffers are R8, one row as wide as their size: they
+	 * keep their own layout (an even height would double them and take them
+	 * off the one-row path below).
 	 */
-	if ((use_flags & BO_USE_HW_VIDEO_DECODER) && format != DRM_FORMAT_YVU420_ANDROID) {
+	if (((use_flags & BO_USE_HW_VIDEO_DECODER) ||
+	     ((use_flags & BO_USE_CAMERA_WRITE) && format != DRM_FORMAT_R8)) &&
+	    format != DRM_FORMAT_YVU420_ANDROID) {
 		stride_align = 256;
 		alloc_args.height = ALIGN(alloc_args.height, 2);
 	}
